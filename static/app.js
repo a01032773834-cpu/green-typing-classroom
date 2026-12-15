@@ -61,18 +61,56 @@ $('save-card').addEventListener('click',()=>{const d=state.result;if(!d?.passed)
 function rows(id,values,cols){const el=$(id);el.replaceChildren();if(!values.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=cols;td.textContent='표시할 기록이 없습니다.';td.className='muted';tr.append(td);el.append(tr);return;}values.forEach(row=>{const tr=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');if(typeof v==='object'&&v!==null){td.textContent=v.text;td.className=v.className||'';}else td.textContent=v??'–';tr.append(td);});el.append(tr);});}
 function selection(prefix){const grade=$(prefix+'-grade').value,room=$(prefix+'-room').value;if(!/^(?:[1-9]|[12]\d|30)$/.test(room))throw Error('반은 1~30 사이의 숫자로 입력해 주세요.');return {grade,room};}
 function query(s){return new URLSearchParams(s).toString();}
-async function loadBoard(){try{const d=await api('/api/board?'+query(selection('board')));rows('board-body',d.results.map(r=>[r.num,r.name,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,timeLabel(r.duration),r.submitted]),6);$('board-count').textContent=`유효 제출 ${d.results.length}건`+(d.roster_count?` · 명단 기준 제출 ${d.submitted_count}/${d.roster_count}명`:'');}catch(err){notice(err.message);}}
+function bestClassRecords(results){
+  const compare=(a,b)=>Number(b.cpm)-Number(a.cpm)||Number(b.accuracy)-Number(a.accuracy)||String(b.submitted).localeCompare(String(a.submitted))||Number(a.num)-Number(b.num);
+  const best=new Map();
+  for(const r of [...results].sort(compare)){
+    const key=`${r.grade}/${r.room}/${Number(r.num)}`;
+    if(!best.has(key))best.set(key,r);
+  }
+  return [...best.values()];
+}
+async function loadBoard(){try{const d=await api('/api/board?'+query(selection('board'))),best=bestClassRecords(d.results);rows('board-body',best.map((r,i)=>[i+1,r.num,r.name,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,timeLabel(r.duration),r.submitted]),7);$('board-count').textContent=`최고 기록 ${best.length}명 · 전체 유효 제출 ${d.results.length}건`+(d.roster_count?` · 명단 기준 제출 ${d.submitted_count}/${d.roster_count}명`:'');}catch(err){notice(err.message);}}
 $('board-load').addEventListener('click',loadBoard);
 async function adminPage(){page('admin');try{state.teacher=(await api('/api/session')).teacher;await showAdmin();}catch(err){notice(err.message);}}
 async function showAdmin(){$('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;if(state.teacher){await Promise.all([loadAdmin(),adminPassages()]);}}
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login',{password:$('password').value});$('password').value='';state.teacher=true;await showAdmin();notice('교사 모드에 로그인했습니다.',true);}catch(err){notice(err.message);}});
-$('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
-async function loadAdmin(){try{const s=selection('admin'),d=await api('/api/board?'+query(s));$('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 유효 제출 ${d.results.length}건 · 명단 제출 ${d.submitted_count}/${d.roster_count}명`;rows('roster-body',d.roster.map(r=>[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},r.cpm===null?'–':`${r.cpm}타`]),4);rows('admin-body',d.results.map(r=>[r.num,r.name,r.title,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted]),9);$('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');}catch(err){notice(err.message);}}
+$('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
+async function loadAdmin(){try{const s=selection('admin'),d=await api('/api/board?'+query(s));$('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 유효 제출 ${d.results.length}건 · 명단 제출 ${d.submitted_count}/${d.roster_count}명`;rows('roster-body',d.roster.map(r=>[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},r.cpm===null?'–':`${r.cpm}타`]),4);rows('admin-body',[...d.results].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>[r.num,r.name,r.title,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted]),9);$('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');}catch(err){notice(err.message);}}
 $('admin-load').addEventListener('click',loadAdmin);$('export-class').addEventListener('click',()=>{try{location.href='/api/admin/export?'+query(selection('admin'));}catch(e){notice(e.message);}});$('export-all').addEventListener('click',()=>location.href='/api/admin/export');
 $('roster-form').addEventListener('submit',async e=>{e.preventDefault();try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 기존 명단을 교체할까요?`))return;const d=await api('/api/admin/roster',{...s,text:$('roster-text').value});await loadAdmin();notice(`${d.count}명의 명단을 저장했습니다.`,true);}catch(err){notice(err.message);}});
 $('clear-roster').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 명단을 삭제할까요? 제출 기록은 유지됩니다.`))return;await api('/api/admin/roster',{...s,text:'',clear:true});await loadAdmin();notice('명단을 비웠습니다.',true);}catch(err){notice(err.message);}});
 $('clear-results').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 모든 제출 기록과 진행 중 연습이 삭제됩니다. CSV로 먼저 저장했나요?`))return;const d=await api('/api/admin/clear-results',s);await loadAdmin();notice(`${d.count}건의 기록을 삭제했습니다.`,true);}catch(err){notice(err.message);}});
-async function adminPassages(){try{const d=await api('/api/admin/passages'),el=$('passage-list');el.replaceChildren();d.passages.forEach(p=>{const row=document.createElement('div');row.className='passage-item';const title=document.createElement('div'),b=document.createElement('b'),small=document.createElement('p');b.textContent=p.title;small.className='muted';small.textContent=`${p.grp==='all'?'3~6':p.grp==='34'?'3~4':'5~6'}학년 · ${p.lines.length}줄 · ${p.enabled?'사용 중':'숨김'}`;title.append(b,small);const btn=document.createElement('button');btn.className='secondary';btn.textContent=p.enabled?'숨기기':'사용하기';btn.addEventListener('click',async()=>{try{await api('/api/admin/passage-toggle',{id:p.id,enabled:!p.enabled});await Promise.all([adminPassages(),loadPassages()]);}catch(err){notice(err.message);}});row.append(title,btn);el.append(row);});}catch(err){notice(err.message);}}
-$('passage-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/admin/passages',{group:$('passage-group').value,title:$('passage-title').value,text:$('passage-text').value});e.target.reset();await Promise.all([adminPassages(),loadPassages()]);notice('새 지문을 추가했습니다.',true);}catch(err){notice(err.message);}});
+let editingPassage=null;
+function resetPassageForm(){editingPassage=null;$('passage-form').reset();$('passage-form-heading').textContent='연습글 추가';$('passage-save').textContent='연습글 추가';$('passage-cancel').hidden=true;}
+function preparePassage(p,copy=false){
+  editingPassage=copy?null:p.id;
+  $('passage-group').value=p.grp;$('passage-title').value=copy?(p.title.slice(0,54)+' (복사)'):p.title;$('passage-text').value=p.lines.join('\n');
+  $('passage-form-heading').textContent=copy?'연습글 복사하여 추가':'연습글 수정';$('passage-save').textContent=copy?'연습글 추가':'수정 저장';$('passage-cancel').hidden=false;
+  $('passage-form').scrollIntoView({block:'center'});$('passage-title').focus({preventScroll:true});
+}
+function passageButton(text,kind,handler){const btn=document.createElement('button');btn.type='button';btn.className=kind;btn.textContent=text;btn.addEventListener('click',handler);return btn;}
+async function refreshPassages(){await Promise.all([adminPassages(),loadPassages()]);}
+async function adminPassages(){
+  try{
+    const d=await api('/api/admin/passages'),el=$('passage-list');el.replaceChildren();
+    d.passages.forEach(p=>{
+      const row=document.createElement('div');row.className='passage-item';
+      const title=document.createElement('div'),b=document.createElement('b'),small=document.createElement('p');
+      b.textContent=p.title;small.className='muted';small.textContent=`${p.builtin?'기본':'교사 등록'} · ${p.grp==='all'?'3~6':p.grp==='34'?'3~4':'5~6'}학년 · ${p.lines.length}줄 · ${p.enabled?'사용 중':'숨김'}`;title.append(b,small);
+      const details=document.createElement('details'),summary=document.createElement('summary'),preview=document.createElement('textarea');summary.textContent='본문 미리보기';preview.readOnly=true;preview.rows=5;preview.value=p.lines.join('\n');preview.setAttribute('aria-label',p.title+' 본문');details.append(summary,preview);title.append(details);
+      const actions=document.createElement('div');actions.className='actions';
+      const toggle=passageButton(p.enabled?'숨기기':'사용하기','secondary',async()=>{busy(toggle,true);try{await api('/api/admin/passage-toggle',{id:p.id,enabled:!p.enabled});await refreshPassages();}catch(err){notice(err.message);}finally{busy(toggle,false);}});
+      actions.append(passageButton(p.builtin?'복사':'수정','secondary',()=>preparePassage(p,!!p.builtin)),toggle);
+      if(!p.builtin){const del=passageButton('삭제','danger',async()=>{if(!confirm(`‘${p.title}’ 연습글을 삭제할까요? 기존 학생 기록은 유지되며 연습글은 복구할 수 없습니다.`))return;busy(del,true);try{await api('/api/admin/passage-delete',{id:p.id});if(editingPassage===p.id)resetPassageForm();await refreshPassages();notice('연습글을 삭제했습니다.',true);}catch(err){notice(err.message);}finally{busy(del,false);}});actions.append(del);}
+      row.append(title,actions);el.append(row);
+    });
+  }catch(err){notice(err.message);}
+}
+$('passage-cancel').addEventListener('click',resetPassageForm);
+$('passage-form').addEventListener('submit',async e=>{e.preventDefault();const id=editingPassage,btn=$('passage-save');busy(btn,true);try{await api(id?'/api/admin/passage-edit':'/api/admin/passages',{id,group:$('passage-group').value,title:$('passage-title').value,text:$('passage-text').value});resetPassageForm();await refreshPassages();notice(id?'연습글을 수정했습니다.':'새 연습글을 추가했습니다.',true);}catch(err){notice(err.message);}finally{busy(btn,false);}});
+$('passage-backup').addEventListener('click',()=>{window.location.href='/api/admin/passage-backup';});
+$('passage-restore').addEventListener('click',()=>$('passage-backup-file').click());
+$('passage-backup-file').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{if(f.size>250000)throw Error('250KB 이하 백업 파일을 선택해 주세요.');const data=JSON.parse(await f.text());if(!confirm('백업에서 등록 연습글을 복원할까요? 기존 글은 그대로 유지됩니다.'))return;const r=await api('/api/admin/passage-restore',data);await refreshPassages();notice(`${r.added}편을 복원했습니다. 기존 글 ${r.skipped}편은 유지했습니다.`,true);}catch(err){notice(err.message);}});
 document.querySelectorAll('.nav').forEach(btn=>btn.addEventListener('click',()=>{if(state.run){if(!confirm('연습 중 화면을 이동하면 이번 결과는 저장되지 않아요. 이동할까요?'))return;cancelRun();}const t=btn.dataset.tab;if(t==='board')goBoard();else if(t==='admin')adminPage();else{page('home');loadPassages().catch(e=>notice(e.message));}}));
 loadPassages().catch(e=>notice(e.message));
