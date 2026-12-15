@@ -88,6 +88,15 @@ def number(v,lo,hi,label):
         return n
     except (ValueError,TypeError): raise Bad(f'{label}을(를) 확인해 주세요.')
 
+def validate_passage(b):
+    group=b.get('group'); title=b.get('title',''); raw=b.get('text','')
+    if group not in ('all','34','56') or not isinstance(title,str) or not isinstance(raw,str): raise Bad('학년, 제목, 지문을 확인해 주세요.')
+    title=norm(title.strip())
+    if not 1<=len(title)<=60 or re.search(r'[\x00-\x1f]',title): raise Bad('제목은 줄바꿈 없이 1~60자로 입력해 주세요.')
+    lines=[norm(x.strip()) for x in raw.splitlines() if x.strip()]
+    if not 3<=len(lines)<=100 or any(not 1<=len(x)<=180 or any(ord(y)<32 for y in x) for x in lines): raise Bad('한 줄에 1~180자, 전체 3~100줄로 입력해 주세요.')
+    return group,title,json.dumps(lines,ensure_ascii=False)
+
 def identity(b):
     grade=number(b.get('grade'),3,6,'학년'); room=number(b.get('room'),1,30,'반'); num=number(b.get('num'),1,50,'번호')
     name=norm(str(b.get('name','')).strip())
@@ -214,17 +223,48 @@ def route(method,path,q,b,e):
             return {'results':[row_result(r,teacher) for r in rs] if teacher else [row_result(r,False) for r in rs], 'roster':members,'roster_count':len(roster),'submitted_count':sum((r['grade'],r['room'],r['num'],r['name']) in latest for r in roster)}
     if method=='GET' and path=='/api/admin/passages':
         with db() as c: return {'passages':[dict(r)|{'lines':json.loads(r['lines'])} for r in c.execute('SELECT * FROM passages ORDER BY builtin DESC,id')]}
-    if method=='POST' and path=='/api/admin/passages':
-        group=b.get('group'); title=norm(str(b.get('title','')).strip()); raw=b.get('text','')
-        if group not in ('all','34','56') or not 1<=len(title)<=60 or not isinstance(raw,str): raise Bad('학년, 제목, 지문을 확인해 주세요.')
-        if re.search(r'[\x00-\x1f]',title): raise Bad('제목에 줄바꿈을 넣을 수 없습니다.')
-        lines=[norm(x.strip()) for x in raw.splitlines() if x.strip()]
-        if not 3<=len(lines)<=100 or any(not 3<=len(x)<=180 or any(ord(y)<32 for y in x) for x in lines): raise Bad('한 줄에 3~180자, 전체 3~100줄로 입력해 주세요.')
-        with db() as c: c.execute('INSERT INTO passages(id,grp,title,lines) VALUES(?,?,?,?)',(secrets.token_hex(8),group,title,json.dumps(lines,ensure_ascii=False)))
+    if method=='POST' and path in ('/api/admin/passages','/api/admin/passage-edit'):
+        group,title,lines=validate_passage(b)
+        with db() as c:
+            if path.endswith('/passage-edit'):
+                pid=str(b.get('id',''))
+                row=c.execute('SELECT builtin FROM passages WHERE id=?',(pid,)).fetchone()
+                if row is None: raise Bad('지문을 찾을 수 없습니다.',404)
+                if row['builtin']: raise Bad('기본 연습글은 복사하여 수정해 주세요.')
+                c.execute('UPDATE passages SET grp=?,title=?,lines=? WHERE id=? AND builtin=0',(group,title,lines,pid))
+            else:
+                c.execute('INSERT INTO passages(id,grp,title,lines) VALUES(?,?,?,?)',(secrets.token_hex(8),group,title,lines))
         return {'ok':True}
+    if method=='GET' and path=='/api/admin/passage-backup':
+        with db() as c:
+            items=[{'id':r['id'],'group':r['grp'],'title':r['title'],'text':'\n'.join(json.loads(r['lines'])),'enabled':bool(r['enabled'])} for r in c.execute('SELECT * FROM passages WHERE builtin=0 ORDER BY id')]
+        data=json.dumps({'version':1,'passages':items},ensure_ascii=False,indent=2).encode('utf-8')
+        return (data,[('Content-Type','application/json; charset=utf-8'),('Content-Disposition','attachment; filename="typing-passages-backup.json"')])
+    if method=='POST' and path=='/api/admin/passage-restore':
+        items=b.get('passages')
+        if b.get('version')!=1 or not isinstance(items,list) or len(items)>500: raise Bad('연습글 백업 파일 형식을 확인해 주세요.')
+        prepared=[]; seen=set()
+        for item in items:
+            if not isinstance(item,dict): raise Bad('백업 파일의 연습글 형식이 올바르지 않습니다.')
+            pid=item.get('id'); enabled=item.get('enabled')
+            if not isinstance(pid,str) or not re.fullmatch(r'[0-9a-f]{16}',pid) or pid in seen or type(enabled) is not bool: raise Bad('백업 파일에 잘못된 연습글 정보가 있습니다.')
+            seen.add(pid); group,title,lines=validate_passage(item); prepared.append((pid,group,title,lines,int(enabled)))
+        added=0
+        with db() as c:
+            for row in prepared:
+                added+=c.execute('INSERT OR IGNORE INTO passages(id,grp,title,lines,enabled) VALUES(?,?,?,?,?)',row).rowcount
+        return {'ok':True,'added':added,'skipped':len(prepared)-added}
     if method=='POST' and path=='/api/admin/passage-toggle':
         with db() as c:
             if not c.execute('UPDATE passages SET enabled=? WHERE id=?',(1 if b.get('enabled') is True else 0,str(b.get('id','')))).rowcount: raise Bad('지문을 찾을 수 없습니다.',404)
+        return {'ok':True}
+    if method=='POST' and path=='/api/admin/passage-delete':
+        with db() as c:
+            pid=str(b.get('id',''))
+            row=c.execute('SELECT builtin FROM passages WHERE id=?',(pid,)).fetchone()
+            if row is None: raise Bad('지문을 찾을 수 없습니다.',404)
+            if row['builtin']: raise Bad('기본 연습글은 숨기기 기능을 이용해 주세요.')
+            c.execute('DELETE FROM passages WHERE id=? AND builtin=0',(pid,))
         return {'ok':True}
     if method=='POST' and path=='/api/admin/roster':
         grade=number(b.get('grade'),3,6,'학년'); room=number(b.get('room'),1,30,'반'); raw=b.get('text','')
