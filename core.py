@@ -47,10 +47,27 @@ CREATE TABLE IF NOT EXISTS roster(grade INTEGER,room INTEGER,num INTEGER,name TE
 CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,passage TEXT,title TEXT,lines TEXT,started REAL, activity TEXT DEFAULT '{}', outcome TEXT);
 CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,title TEXT,cpm INTEGER,accuracy REAL,correct INTEGER,total INTEGER,active INTEGER,submitted REAL);
 CREATE INDEX IF NOT EXISTS result_class ON results(grade,room,num,submitted);''')
+        c.execute('BEGIN IMMEDIATE')
         # Preserve v1.3 records: all previous valid results required 300 seconds.
         columns={r['name'] for r in c.execute('PRAGMA table_info(results)')}
         if 'duration' not in columns: c.execute('ALTER TABLE results ADD COLUMN duration INTEGER NOT NULL DEFAULT 300')
         if 'completion' not in columns: c.execute("ALTER TABLE results ADD COLUMN completion TEXT NOT NULL DEFAULT 'time'")
+        if 'previous_cpm' not in columns: c.execute('ALTER TABLE results ADD COLUMN previous_cpm INTEGER')
+        # Upgrade old all-attempt databases once, keeping one personal best per class/number.
+        # Legacy ties retain the more accurate, then most recent record.
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='result_student_best'").fetchone():
+            groups=c.execute('SELECT grade,room,num FROM results GROUP BY grade,room,num HAVING COUNT(*)>1').fetchall()
+            for group in groups:
+                key=tuple(group)
+                rows=c.execute('SELECT * FROM results WHERE grade=? AND room=? AND num=? ORDER BY cpm DESC,accuracy DESC,submitted DESC,id DESC',key).fetchall()
+                winner=rows[0]
+                # When possible, reconstruct the previous best before the first top speed.
+                first_top=min(r['submitted'] for r in rows if r['cpm']==winner['cpm'])
+                previous=max((r['cpm'] for r in rows if r['submitted']<first_top and r['cpm']<winner['cpm']),default=None)
+                if winner['previous_cpm'] is None and previous is not None:
+                    c.execute('UPDATE results SET previous_cpm=? WHERE id=?',(previous,winner['id']))
+                c.execute('DELETE FROM results WHERE grade=? AND room=? AND num=? AND id<>?',(*key,winner['id']))
+            c.execute('CREATE UNIQUE INDEX result_student_best ON results(grade,room,num)')
         # Retire the six v1.0/v1.1 built-in passages; results and custom passages are untouched.
         c.execute("DELETE FROM passages WHERE builtin=1 AND id IN ('a1','a2','a3','b1','b2','b3')")
         for p in json.loads((ROOT/'passages.json').read_text(encoding='utf8')):
@@ -184,8 +201,27 @@ def route(method,path,q,b,e):
             acc=100*good/total if total else 0; cpm=round(good*60/duration); active=len(activity.get('slots',[]))
             passed=total>0 and good*100>=total*90
             out={'passed':passed,'cpm':cpm,'accuracy':round(acc,2),'correct':good,'total':total,'active':active,'duration':duration,'completion':completion,'name':r['name'],'grade':r['grade'],'room':r['room'],'num':r['num'],'title':r['title'],'submitted':timestamp(now)}
-            if passed: c.execute('INSERT INTO results(id,grade,room,num,name,title,cpm,accuracy,correct,total,active,submitted,duration,completion) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(r['id'],r['grade'],r['room'],r['num'],r['name'],r['title'],cpm,acc,good,total,active,now,duration,completion))
-            if passed: c.execute('UPDATE attempts SET outcome=? WHERE id=?',(json.dumps(out,ensure_ascii=False),r['id']))
+            # The IMMEDIATE transaction makes concurrent finishes compare-and-save atomic.
+            out.update(record_status='rejected',saved=False)
+            if passed:
+                key=(r['grade'],r['room'],r['num'])
+                previous=c.execute('SELECT cpm FROM results WHERE grade=? AND room=? AND num=?',key).fetchone()
+                prev=previous['cpm'] if previous else None
+                save=prev is None or cpm>prev
+                out.update(record_status=('new' if prev is None else 'improved' if save else 'kept'),
+                           saved=save,best_cpm=cpm if save else prev,previous_cpm=prev)
+                if save:
+                    # A new personal best replaces the row rather than creating another one.
+                    c.execute('''INSERT INTO results(id,grade,room,num,name,title,cpm,accuracy,correct,total,active,submitted,duration,completion,previous_cpm)
+                                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                 ON CONFLICT(grade,room,num) DO UPDATE SET
+                                 id=excluded.id,name=excluded.name,title=excluded.title,cpm=excluded.cpm,
+                                 accuracy=excluded.accuracy,correct=excluded.correct,total=excluded.total,
+                                 active=excluded.active,submitted=excluded.submitted,duration=excluded.duration,
+                                 completion=excluded.completion,previous_cpm=excluded.previous_cpm
+                                 WHERE excluded.cpm>results.cpm''',
+                              (r['id'],*key,r['name'],r['title'],cpm,acc,good,total,active,now,duration,completion,prev))
+                c.execute('UPDATE attempts SET outcome=? WHERE id=?',(json.dumps(out,ensure_ascii=False),r['id']))
             else: c.execute('DELETE FROM attempts WHERE id=?',(r['id'],))
             return out
     if method=='POST' and path=='/api/login':
@@ -207,10 +243,10 @@ def route(method,path,q,b,e):
         with db() as c:
             rs=c.execute('SELECT * FROM results'+where+' ORDER BY submitted DESC',vals).fetchall()
             if path.endswith('/export'):
-                s=io.StringIO(); w=csv.writer(s); w.writerow(['학년','반','번호','이름','지문','평균 타수','정확도(%)','정확 자모수','입력 자모수','활동 확인 구간(최대 10개)','실제 연습 시간(초)','종료 사유','제출 시각(KST)'])
+                s=io.StringIO(); w=csv.writer(s); w.writerow(['학년','반','번호','이름','지문','평균 타수','정확도(%)','정확 자모수','입력 자모수','활동 확인 구간(최대 10개)','실제 연습 시간(초)','종료 사유','제출 시각(KST)','기록 경신','이전 최고 타수'])
                 for r in rs:
                     safe=lambda x: "'"+x if isinstance(x,str) and x[:1] in ('=','+','-','@','\t','\r') else x
-                    w.writerow([r['grade'],r['room'],r['num'],safe(r['name']),safe(r['title']),r['cpm'],f"{r['accuracy']:.2f}",r['correct'],r['total'],r['active'],r['duration'],'연습글 완료' if r['completion']=='text' else '5분 종료',timestamp(r['submitted'])])
+                    w.writerow([r['grade'],r['room'],r['num'],safe(r['name']),safe(r['title']),r['cpm'],f"{r['accuracy']:.2f}",r['correct'],r['total'],r['active'],r['duration'],'연습글 완료' if r['completion']=='text' else '5분 종료',timestamp(r['submitted']),'경신' if r['previous_cpm'] is not None else '',r['previous_cpm'] if r['previous_cpm'] is not None else ''])
                 return (s.getvalue().encode('utf-8-sig'), [('Content-Type','text/csv; charset=utf-8'),('Content-Disposition','attachment; filename="typing-results.csv"')])
             roster=c.execute('SELECT * FROM roster'+where+' ORDER BY grade,room,num',vals).fetchall()
             latest={}
@@ -219,7 +255,7 @@ def route(method,path,q,b,e):
             for r in roster:
                 hit=latest.get((r['grade'],r['room'],r['num'],r['name']))
                 # Non-submitter details only in teacher view; students see counts and accepted submissions.
-                if teacher: members.append(dict(r)|{'submitted':bool(hit),'cpm':hit['cpm'] if hit else None})
+                if teacher: members.append(dict(r)|{'submitted':bool(hit),'cpm':hit['cpm'] if hit else None,'previous_cpm':hit['previous_cpm'] if hit else None})
             return {'results':[row_result(r,teacher) for r in rs] if teacher else [row_result(r,False) for r in rs], 'roster':members,'roster_count':len(roster),'submitted_count':sum((r['grade'],r['room'],r['num'],r['name']) in latest for r in roster)}
     if method=='GET' and path=='/api/admin/passages':
         with db() as c: return {'passages':[dict(r)|{'lines':json.loads(r['lines'])} for r in c.execute('SELECT * FROM passages ORDER BY builtin DESC,id')]}
