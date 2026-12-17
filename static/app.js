@@ -52,13 +52,45 @@ input.addEventListener('beforeinput',e=>{if(state.run&&elapsed(state.run)>=300){
 $('start-form').addEventListener('submit',async e=>{e.preventDefault();const btn=e.submitter||$('start-button');if(!selectedPassage()){notice('연습글을 하나 선택해 주세요.');return;}busy(btn,true);try{const ident={grade:$('grade').value,room:$('room').value,num:$('num').value,name:$('name').value.trim(),passage:selectedPassage()};const d=await api('/api/start',ident);const r={...ident,id:d.id,targets:d.lines,title:d.title,index:0,done:[],started:performance.now(),composing:false,finishing:false};state.run=r;$('practice-title').textContent=d.title;$('who').textContent=`${r.grade}학년 ${r.room}반 ${r.num}번 ${r.name}`;input.value='';input.disabled=false;page('practice');render(r);tick(r);r.tick=setInterval(()=>tick(r),200);r.heartbeat=setInterval(()=>heartbeat(r),3000);input.focus();}catch(err){notice(err.message);}finally{busy(btn,false);}});
 async function finish(r){if(r!==state.run||r.finishing)return;r.finishing=true;clearInterval(r.tick);clearInterval(r.heartbeat);r.finalLines=linesNow(r);input.disabled=true;$('network').textContent='연습 완료! 결과를 확인하고 있어요.';await submitFinal(r);}
 async function submitFinal(r){if(r!==state.run||r.cancelled||r.submitting)return;r.submitting=true;try{const d=await api('/api/finish',{id:r.id,lines:r.finalLines});if(r!==state.run)return;state.result=d;cancelRun();showResult(d);}catch(err){if(r!==state.run)return;if(err.status===409){setTimeout(()=>submitFinal(r),800);}else{$('network').textContent='결과를 제출하지 못했어요. 아래 버튼으로 다시 시도하세요.';const btn=document.createElement('button');btn.className='secondary';btn.textContent='결과 다시 제출';btn.addEventListener('click',()=>{btn.remove();submitFinal(r);});$('network').append(document.createTextNode(' '),btn);notice(err.message);}}finally{r.submitting=false;}}
-function showResult(d){page('result');$('result-icon').textContent=d.passed?'✓':'↻';$('result-icon').classList.toggle('fail',!d.passed);$('result-title').textContent=d.passed?'챌린지 성공!':'한 번 더 도전해 봐요!';$('result-msg').textContent=d.passed?`${d.completion==='text'?'연습글을 끝까지 입력했어요.':'5분 연습을 완료했어요.'} 정확도 기준을 통과하여 결과가 저장되었어요.`:'정확도 90% 이상일 때만 결과가 저장돼요. 이번 기록은 저장하지 않았어요.';$('r-time').textContent=timeLabel(d.duration);$('r-speed').textContent=`${d.cpm}타`;$('r-accuracy').textContent=`${d.accuracy.toFixed(2)}%`;$('r-person').textContent=`${d.grade}학년 ${d.room}반 ${d.num}번 ${d.name} · ${d.title}`;$('save-card').hidden=!d.passed;}
+function showResult(d){
+  page('result');
+  const improved=d.record_status==='improved',kept=d.record_status==='kept';
+  $('result-icon').textContent=improved?'★':d.passed?'✓':'↻';
+  $('result-icon').classList.toggle('fail',!d.passed);
+  $('result-icon').classList.toggle('record-updated',improved);
+  $('result-title').textContent=improved?'최고 기록 경신!':kept?'연습 완료!':d.passed?'챌린지 성공!':'한 번 더 도전해 봐요!';
+  const finishText=d.completion==='text'?'연습글을 끝까지 입력했어요.':'5분 연습을 완료했어요.';
+  $('result-msg').textContent=!d.passed?'정확도 90% 이상일 때만 결과가 저장돼요. 이번 기록은 저장하지 않았어요.':
+    improved?`${finishText} 이전 최고 ${d.previous_cpm}타에서 ${d.cpm-d.previous_cpm}타 올랐어요. 새 최고 기록을 저장했어요!`:
+    kept?`${finishText} 이번 타수는 기존 최고 기록(${d.best_cpm}타)보다 높지 않아 기존 기록을 유지했어요.`:
+    `${finishText} 정확도 기준을 통과하여 최고 기록을 저장했어요.`;
+  $('result-msg').classList.toggle('updated-message',improved);
+  $('r-time').textContent=timeLabel(d.duration);$('r-speed').textContent=`${d.cpm}타`;
+  $('r-accuracy').textContent=`${d.accuracy.toFixed(2)}%`;
+  $('r-person').textContent=`${d.grade}학년 ${d.room}반 ${d.num}번 ${d.name} · ${d.title}`;$('save-card').hidden=!d.passed;
+}
 $('quit').addEventListener('click',()=>{if(confirm('연습을 그만두면 이번 결과는 저장되지 않아요. 그만둘까요?')){cancelRun();page('home');}});
 window.addEventListener('beforeunload',e=>{if(state.run){e.preventDefault();e.returnValue='';}});
 function goBoard(){const d=state.result;if(d){$('board-grade').value=d.grade;$('board-room').value=d.room;}page('board');loadBoard();}
 $('result-board').addEventListener('click',goBoard);$('retry').addEventListener('click',()=>page('home'));
 $('save-card').addEventListener('click',()=>{const d=state.result;if(!d?.passed)return;const c=document.createElement('canvas');c.width=1200;c.height=750;const x=c.getContext('2d');x.fillStyle='#e4f4e8';x.fillRect(0,0,c.width,c.height);x.fillStyle='#fff';x.beginPath();x.roundRect(36,36,1128,678,32);x.fill();x.textAlign='center';const txt=(s,y,size,color='#205743',bold=true)=>{x.fillStyle=color;x.font=`${bold?'bold ':''}${size}px "Malgun Gothic", "Apple SD Gothic Neo", sans-serif`;x.fillText(s,600,y,1060);};txt('초록 타자 교실',116,34);txt('타자 챌린지 성공!',203,57);txt(`${d.grade}학년 ${d.room}반 ${d.num}번 ${d.name}`,275,34);txt(d.title,326,27,'#557569',false);['평균 타수','정확도','연습 시간'].forEach((s,i)=>{const cx=252+i*348;x.fillStyle='#e6f4eb';x.beginPath();x.roundRect(cx-150,370,300,150,20);x.fill();x.fillStyle='#476b5b';x.font='bold 25px "Malgun Gothic", sans-serif';x.fillText(s,cx,420);x.fillStyle='#17694f';x.font='bold 48px "Malgun Gothic", sans-serif';x.fillText([`${d.cpm}타/분`,`${d.accuracy.toFixed(2)}%`,timeLabel(d.duration)][i],cx,482);});txt(d.submitted+' (KST)',587,23,'#557569',false);txt('꾸준한 연습이 나를 성장시켜요.',648,28);c.toBlob(blob=>{if(!blob)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`타자챌린지_${d.grade}-${d.room}-${d.num}_${d.name}.png`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},'image/png');});
-function rows(id,values,cols){const el=$(id);el.replaceChildren();if(!values.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=cols;td.textContent='표시할 기록이 없습니다.';td.className='muted';tr.append(td);el.append(tr);return;}values.forEach(row=>{const tr=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');if(typeof v==='object'&&v!==null){td.textContent=v.text;td.className=v.className||'';}else td.textContent=v??'–';tr.append(td);});el.append(tr);});}
+function hasImproved(r){return r.previous_cpm!=null&&Number(r.cpm)>Number(r.previous_cpm);}
+function speedCell(r){return {text:r.cpm==null?'–':`${r.cpm}타`,badge:hasImproved(r)?`경신 +${r.cpm-r.previous_cpm}타`:''};}
+function resultRow(r,cells){return {cells,improved:hasImproved(r)};}
+function rows(id,values,cols){
+  const el=$(id);el.replaceChildren();
+  if(!values.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=cols;td.textContent='표시할 기록이 없습니다.';td.className='muted';tr.append(td);el.append(tr);return;}
+  values.forEach(row=>{
+    const tr=document.createElement('tr'),cells=Array.isArray(row)?row:row.cells;
+    if(row.improved)tr.classList.add('record-updated-row');
+    cells.forEach(v=>{const td=document.createElement('td');
+      if(typeof v==='object'&&v!==null){td.textContent=v.text;td.className=v.className||'';
+        if(v.badge){const tag=document.createElement('span');tag.className='record-badge';tag.textContent=v.badge;td.append(tag);}
+      }else td.textContent=v??'–';
+      tr.append(td);
+    });el.append(tr);
+  });
+}
 function selection(prefix){const grade=$(prefix+'-grade').value,room=$(prefix+'-room').value;if(!/^(?:[1-9]|[12]\d|30)$/.test(room))throw Error('반은 1~30 사이의 숫자로 입력해 주세요.');return {grade,room};}
 function query(s){return new URLSearchParams(s).toString();}
 function bestClassRecords(results){
@@ -70,13 +102,23 @@ function bestClassRecords(results){
   }
   return [...best.values()];
 }
-async function loadBoard(){try{const d=await api('/api/board?'+query(selection('board'))),best=bestClassRecords(d.results);rows('board-body',best.map((r,i)=>[i+1,r.num,r.name,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,timeLabel(r.duration),r.submitted]),7);$('board-count').textContent=`최고 기록 ${best.length}명 · 전체 유효 제출 ${d.results.length}건`+(d.roster_count?` · 명단 기준 제출 ${d.submitted_count}/${d.roster_count}명`:'');}catch(err){notice(err.message);}}
+async function loadBoard(){try{
+  const d=await api('/api/board?'+query(selection('board'))),best=bestClassRecords(d.results);
+  rows('board-body',best.map((r,i)=>resultRow(r,[i+1,r.num,r.name,speedCell(r),`${r.accuracy.toFixed(2)}%`,timeLabel(r.duration),r.submitted])),7);
+  $('board-count').textContent=`최고 기록 ${best.length}명 · 기록 경신 ${best.filter(hasImproved).length}명`+(d.roster_count?` · 명단 기준 제출 ${d.submitted_count}/${d.roster_count}명`:'');
+}catch(err){notice(err.message);}}
 $('board-load').addEventListener('click',loadBoard);
 async function adminPage(){page('admin');try{state.teacher=(await api('/api/session')).teacher;await showAdmin();}catch(err){notice(err.message);}}
 async function showAdmin(){$('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;if(state.teacher){await Promise.all([loadAdmin(),adminPassages()]);}}
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login',{password:$('password').value});$('password').value='';state.teacher=true;await showAdmin();notice('교사 모드에 로그인했습니다.',true);}catch(err){notice(err.message);}});
 $('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
-async function loadAdmin(){try{const s=selection('admin'),d=await api('/api/board?'+query(s));$('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 유효 제출 ${d.results.length}건 · 명단 제출 ${d.submitted_count}/${d.roster_count}명`;rows('roster-body',d.roster.map(r=>[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},r.cpm===null?'–':`${r.cpm}타`]),4);rows('admin-body',[...d.results].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>[r.num,r.name,r.title,`${r.cpm}타`,`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted]),9);$('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');}catch(err){notice(err.message);}}
+async function loadAdmin(){try{
+  const s=selection('admin'),d=await api('/api/board?'+query(s)),best=bestClassRecords(d.results);
+  $('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 최고 기록 ${best.length}명 · 기록 경신 ${best.filter(hasImproved).length}명`+(d.roster_count?` · 명단 제출 ${d.submitted_count}/${d.roster_count}명`:'');
+  rows('roster-body',d.roster.map(r=>resultRow(r,[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},speedCell(r)])),4);
+  rows('admin-body',[...best].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>resultRow(r,[r.num,r.name,r.title,speedCell(r),`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted])),9);
+  $('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');
+}catch(err){notice(err.message);}}
 $('admin-load').addEventListener('click',loadAdmin);$('export-class').addEventListener('click',()=>{try{location.href='/api/admin/export?'+query(selection('admin'));}catch(e){notice(e.message);}});$('export-all').addEventListener('click',()=>location.href='/api/admin/export');
 $('roster-form').addEventListener('submit',async e=>{e.preventDefault();try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 기존 명단을 교체할까요?`))return;const d=await api('/api/admin/roster',{...s,text:$('roster-text').value});await loadAdmin();notice(`${d.count}명의 명단을 저장했습니다.`,true);}catch(err){notice(err.message);}});
 $('clear-roster').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 명단을 삭제할까요? 제출 기록은 유지됩니다.`))return;await api('/api/admin/roster',{...s,text:'',clear:true});await loadAdmin();notice('명단을 비웠습니다.',true);}catch(err){notice(err.message);}});

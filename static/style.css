@@ -113,3 +113,13 @@ body:has(#result:not([hidden])) main { min-height: 0; }
   #practice .hint { margin-block: 5px; }
   #practice .next-line { padding-top: 5px; }
 }
+
+/* Personal-best updates: accessible amber highlight, with a textual improvement badge. */
+tbody tr.record-updated-row>td { background: #fff4d8; }
+tbody tr.record-updated-row:hover>td { background: #ffedc0; }
+tbody tr.record-updated-row>td:first-child { box-shadow: inset 4px 0 #d69b2d; }
+.record-badge { display:inline-block; margin-left:7px; padding:3px 7px; border-radius:6px; background:#fbe4a5; color:#79500c; font-weight:750; font-size:12px; vertical-align:middle; white-space:nowrap; }
+.record-legend { color:#72541f; font-size:13px; margin:0 0 12px; }
+.record-legend .record-badge { margin:0 5px 0 0; }
+.result-icon.record-updated { background:#fff0c8; color:#996315; }
+.updated-message { color:#79500c; font-weight:700; }
