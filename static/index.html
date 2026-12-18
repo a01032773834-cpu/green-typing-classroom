@@ -8,13 +8,13 @@
 <section id="admin" class="page" hidden><div class="section-head"><span class="eyebrow">교사 전용</span><h1>교사 관리</h1><p class="muted">반별 제출 현황, 지문, 결과 파일을 관리하세요.</p></div><form id="login-form" class="panel login"><h2>교사 로그인</h2><label>관리자 비밀번호<input id="password" type="password" required autocomplete="current-password"></label><button class="primary" type="submit">로그인</button></form><div id="admin-content" hidden><div class="admin-top"><div class="admin-tabs" role="tablist" aria-label="교사 관리 메뉴"><button id="admin-tab-class" class="admin-tab" type="button" role="tab" aria-selected="true" aria-controls="admin-class-pane">반별 조회</button><button id="admin-tab-passages" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="admin-passages-pane" tabindex="-1">연습글 관리</button></div><button id="logout" type="button" class="secondary">로그아웃</button></div><section id="admin-class-pane" role="tabpanel" aria-labelledby="admin-tab-class"><div class="panel"><h2>제출 현황 및 CSV 다운로드</h2><div class="filters"><label>학년<select id="admin-grade"><option>3</option><option>4</option><option>5</option><option>6</option></select></label><label>반<input id="admin-room" type="number" min="1" max="30" value="1"></label><button id="admin-load" class="primary">반별 조회</button><button id="export-class" class="secondary">선택 반 CSV</button><button id="export-all" class="secondary">전체 CSV</button></div><section class="live-panel" aria-labelledby="live-title">
 <div class="live-heading"><div><h3 id="live-title">실시간 수업 현황</h3><p id="live-class" class="muted">학년과 반을 선택해 주세요.</p></div><div class="actions"><button id="live-refresh" class="secondary" type="button">새로고침</button><button id="live-reset" class="secondary" type="button">새 수업 시작</button></div></div>
 <div class="live-summary" aria-label="수업 참여 현황">
-<div class="live-stat"><span>전체</span><strong id="live-total">32</strong><small>명</small></div>
+<div class="live-stat"><span>전체</span><strong id="live-total">33</strong><small>명</small></div>
 <div class="live-stat live-done"><span>완료</span><strong id="live-done">–</strong><small>명</small></div>
 <div class="live-stat live-active"><span>연습 중</span><strong id="live-active">–</strong><small>명</small></div>
 <div class="live-stat live-retry"><span>미완료</span><strong id="live-retry">–</strong><small>명</small></div>
 <div class="live-stat live-waiting"><span>미참여</span><strong id="live-waiting">–</strong><small>명</small></div>
 </div>
-<div class="live-progress"><label for="live-progress">완료율 <strong id="live-rate">–</strong></label><progress id="live-progress" max="32" value="0"></progress></div>
+<div class="live-progress"><label for="live-progress">완료율 <strong id="live-rate">–</strong></label><progress id="live-progress" max="33" value="0"></progress></div>
 <div id="live-students" class="live-grid" aria-label="번호별 참여 현황"></div>
 <p id="live-note" class="muted live-note" role="status">반별 조회 메뉴에서 5초마다 자동 조회합니다.</p>
 <p class="muted live-note">완료: 정확도 90% 이상으로 연습을 끝낸 학생(최고 타수 미갱신 포함). 미완료: 기준 미달 또는 중단·연결 끊김. 완료 후 재도전해도 완료로 집계됩니다. 새 수업 시작은 이 현황만 초기화합니다.</p>

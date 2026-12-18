@@ -154,7 +154,7 @@ function clearLiveDisplay(message){
 }
 function stopLive(){if(state.live){clearInterval(state.live.timer);state.live=null;}}
 function renderLive(d){
-  $('live-class').textContent=`${d.grade}학년 ${d.room}반 · ${d.date} · ${d.roster_registered?'등록 명단 기준':'기본 1~32번 기준'}`;
+  $('live-class').textContent=`${d.grade}학년 ${d.room}반 · ${d.date} · ${d.roster_registered?'등록 명단 기준':`기본 1~${d.total}번 기준`}`;
   $('live-total').textContent=d.total;
   for(const key of Object.keys(liveLabels))$('live-'+key).textContent=d.counts[key];
   $('live-rate').textContent=`${Math.round(100*d.counts.done/Math.max(1,d.total))}%`;
