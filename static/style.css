@@ -249,3 +249,18 @@ body { min-width: 0; min-height: 100vh; }
 #admin-class-pane #roster-form .actions { justify-content:flex-start; }
 @media (max-width:879px) { .admin-passage-split { grid-template-columns:minmax(0,1fr); } }
 @media (max-width:480px) { .admin-top { align-items:stretch; } .admin-tabs { flex:1 1 100%; } .admin-tab { flex:1; padding:.55rem .4rem; } }
+
+/* Compact live metrics: keep all 33 student cards visible on wide classroom displays. */
+.live-card-top { display:flex; align-items:baseline; gap:.25rem; justify-content:space-between; flex-wrap:wrap; }
+.live-card-top .live-state { white-space:nowrap; }
+.live-student { gap:.15rem; padding:.38rem .45rem; }
+.live-metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.3rem; border-top:1px solid #264e3b20; padding-top:.25rem; margin-top:.05rem; }
+.live-metric { min-width:0; display:grid; gap:.03rem; }
+.live-metric span { font-size:clamp(10px,.64rem,13px); line-height:1.2; overflow-wrap:anywhere; }
+.live-metric strong { font-size:clamp(12px,.86rem,18px); line-height:1.35; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+@media(min-width:1600px) { .live-grid { grid-template-columns:repeat(11,minmax(0,1fr)); } }
+@media(max-width:390px) { .live-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+/* An amber badge highlights personal-best gains without changing completion colours. */
+.live-record-badge { display:inline-block; justify-self:start; max-width:100%; padding:.15rem .35rem; border:1px solid #e2ba52; border-radius:.35rem; background:#fff0b8; color:#714d08; font-size:clamp(10px,.7rem,13px); font-weight:750; line-height:1.25; overflow-wrap:anywhere; }
+.live-student:has(.live-record-badge) { border-color:#be932c; }

@@ -141,7 +141,7 @@ async function showAdmin(){
   else{stopLive();state.adminRequest++;state.adminLoadedClass=null;$('live-students').replaceChildren();}
 }
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login',{password:$('password').value});$('password').value='';state.teacher=true;await showAdmin();notice('교사 모드에 로그인했습니다.',true);}catch(err){notice(err.message);}});
-$('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
+$('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';$('passage-list').replaceChildren();notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
 const liveLabels={done:'완료',active:'연습 중',retry:'미완료',waiting:'미참여'};
 function clearLiveDisplay(message){
   $('live-class').textContent=message;
@@ -165,7 +165,18 @@ function renderLive(d){
     const number=document.createElement('strong');number.className='live-num';number.textContent=`${student.num}번`;
     const name=document.createElement('span');name.className='live-name';name.textContent=student.name||'—';
     const label=document.createElement('span');label.className='live-state';label.textContent=liveLabels[student.status];
-    card.append(number,name,label);
+    const top=document.createElement('div');top.className='live-card-top';top.append(number,label);
+    const metrics=document.createElement('div');metrics.className='live-metrics';
+    for(const [title,value] of [['평균 타수',Number.isFinite(student.cpm)?`${student.cpm}타`:'—'],['정확도',Number.isFinite(student.accuracy)?`${student.accuracy.toFixed(1)}%`:'—']]){
+      const item=document.createElement('div');item.className='live-metric';
+      const caption=document.createElement('span');caption.textContent=title;
+      const score=document.createElement('strong');score.textContent=value;
+      item.append(caption,score);metrics.append(item);
+    }
+    card.append(top,name,metrics);
+    if(Number.isFinite(student.improved_by)&&student.improved_by>0){
+      const badge=document.createElement('span');badge.className='live-record-badge';badge.textContent=`기록갱신 +${student.improved_by}타`;card.append(badge);
+    }
     if(student.retrying){const retry=document.createElement('small');retry.className='live-retrying';retry.textContent='재연습 중';card.append(retry);}
     frag.append(card);
   }
@@ -177,20 +188,29 @@ async function refreshLive(session=state.live){
   if(!session||session!==state.live||session.busy||!state.teacher||state.adminTab!=='class'||$('admin').hidden||document.hidden)return;
   session.busy=true;
   try{
-    const d=await api('/api/admin/live?'+query(session.selection));
-    if(session===state.live&&state.teacher&&!$('admin').hidden)renderLive(d);
-  }catch(err){
-    if(session===state.live){
-      $('live-note').textContent='현황 조회 실패 · '+err.message+' (이전 표시가 남아 있을 수 있어요.)';
-      if(err.status===403){stopLive();clearLiveDisplay('교사 로그인이 만료되었습니다.');}
+    const classKey=query(session.selection);
+    const d=await api('/api/admin/live?'+classKey);
+    if(session!==state.live||!state.teacher||state.adminTab!=='class'||$('admin').hidden)return;
+    renderLive(d);
+    // Only populate the roster editor on an explicit lookup, never during ongoing edits.
+    if(session.populateRoster){
+      $('roster-text').value=d.roster_registered?d.students.map(r=>`${r.num}, ${r.name}`).join('\n'):'';
+      session.populateRoster=false;
     }
+    state.adminLoadedClass=classKey;
+  }catch(err){
+    if(session!==state.live)return;
+    if(err.status===403){stopLive();clearLiveDisplay('교사 로그인이 만료되었습니다.');return;}
+    $('live-note').textContent='현황 조회 실패 · '+err.message+' (자동 재시도 중)';
   }finally{session.busy=false;}
 }
-function startLive(s){
+function startLive(s,populateRoster=false){
   stopLive();clearLiveDisplay(`${s.grade}학년 ${s.room}반 현황을 불러오는 중…`);
-  const session={selection:{...s},busy:false,timer:null};state.live=session;
-  refreshLive(session);session.timer=setInterval(()=>refreshLive(session),5000);
+  const session={selection:{...s},busy:false,timer:null,populateRoster};state.live=session;
+  session.timer=setInterval(()=>refreshLive(session),5000);
+  return refreshLive(session);
 }
+$('roster-text').addEventListener('input',()=>{if(state.live)state.live.populateRoster=false;});
 $('live-refresh').addEventListener('click',()=>refreshLive());
 $('live-reset').addEventListener('click',async()=>{
   const session=state.live;if(!session)return;
@@ -201,22 +221,18 @@ $('live-reset').addEventListener('click',async()=>{
   catch(err){if(state.live===session){$('live-reset').disabled=false;notice(err.message);}}
 });
 for(const id of ['admin-grade','admin-room'])$(id).addEventListener('input',()=>{
-  if(state.live){stopLive();clearLiveDisplay('학급 선택이 변경되었습니다.');}
+  stopLive();clearLiveDisplay('학급 선택이 변경되었습니다.');$('roster-text').value='';state.adminLoadedClass=null;
 });
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshLive();});
 async function loadAdmin(preserveRoster=false){
   if(!state.teacher||state.adminTab!=='class'||$('admin').hidden)return;
-  const request=++state.adminRequest;
   try{
-  const s=selection('admin'),classKey=query(s);startLive(s);
-  const d=await api('/api/board?'+classKey),best=bestClassRecords(d.results);
-  if(request!==state.adminRequest||!state.teacher)return;
-  $('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 최고 기록 ${best.length}명 · 기록 경신 ${best.filter(hasImproved).length}명`+(d.roster_count?` · 명단 제출 ${d.submitted_count}/${d.roster_count}명`:'');
-  rows('roster-body',d.roster.map(r=>resultRow(r,[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},speedCell(r)])),4);
-  rows('admin-body',[...best].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>resultRow(r,[r.num,r.name,speedCell(r),`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted])),8);
-  if(!(preserveRoster===true&&state.adminLoadedClass===classKey))$('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');
-  state.adminLoadedClass=classKey;
-}catch(err){if(request===state.adminRequest&&state.adminTab==='class')notice(err.message);}}
+    const s=selection('admin'),classKey=query(s);
+    const populateRoster=!(preserveRoster===true&&state.adminLoadedClass===classKey);
+    if(state.adminLoadedClass!==classKey)$('roster-text').value='';
+    await startLive(s,populateRoster);
+  }catch(err){notice(err.message);}
+}
 $('admin-load').addEventListener('click',()=>loadAdmin());$('export-class').addEventListener('click',()=>{try{location.href='/api/admin/export?'+query(selection('admin'));}catch(e){notice(e.message);}});$('export-all').addEventListener('click',()=>location.href='/api/admin/export');
 $('roster-form').addEventListener('submit',async e=>{e.preventDefault();try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 기존 명단을 교체할까요?`))return;const d=await api('/api/admin/roster',{...s,text:$('roster-text').value});await loadAdmin();notice(`${d.count}명의 명단을 저장했습니다.`,true);}catch(err){notice(err.message);}});
 $('clear-roster').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 명단을 삭제할까요? 제출 기록은 유지됩니다.`))return;await api('/api/admin/roster',{...s,text:'',clear:true});await loadAdmin();notice('명단을 비웠습니다.',true);}catch(err){notice(err.message);}});
