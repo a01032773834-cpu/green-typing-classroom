@@ -11,6 +11,9 @@ DATA.mkdir(parents=True,exist_ok=True)
 DB=DATA/'typing.sqlite3'
 DURATION=300
 GRACE=180
+CLASS_SIZE=32
+LIVE_TIMEOUT=20
+KST=datetime.timezone(datetime.timedelta(hours=9))
 DOUBLE_V={9,10,11,14,15,16,19}
 DOUBLE_T={3,5,6,9,10,11,12,13,14,15,18}
 
@@ -46,7 +49,10 @@ def init():
 CREATE TABLE IF NOT EXISTS roster(grade INTEGER,room INTEGER,num INTEGER,name TEXT NOT NULL,PRIMARY KEY(grade,room,num));
 CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,passage TEXT,title TEXT,lines TEXT,started REAL, activity TEXT DEFAULT '{}', outcome TEXT);
 CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,title TEXT,cpm INTEGER,accuracy REAL,correct INTEGER,total INTEGER,active INTEGER,submitted REAL);
-CREATE INDEX IF NOT EXISTS result_class ON results(grade,room,num,submitted);''')
+CREATE INDEX IF NOT EXISTS result_class ON results(grade,room,num,submitted);
+CREATE TABLE IF NOT EXISTS live_attempts(id TEXT PRIMARY KEY,grade INTEGER NOT NULL,room INTEGER NOT NULL,num INTEGER NOT NULL,name TEXT NOT NULL,started REAL NOT NULL,last_seen REAL NOT NULL,status TEXT NOT NULL DEFAULT 'active');
+CREATE INDEX IF NOT EXISTS live_class ON live_attempts(grade,room,started);
+CREATE INDEX IF NOT EXISTS live_age ON live_attempts(started);''')
         c.execute('BEGIN IMMEDIATE')
         # Preserve v1.3 records: all previous valid results required 300 seconds.
         columns={r['name'] for r in c.execute('PRAGMA table_info(results)')}
@@ -72,6 +78,7 @@ CREATE INDEX IF NOT EXISTS result_class ON results(grade,room,num,submitted);'''
         c.execute("DELETE FROM passages WHERE builtin=1 AND id IN ('a1','a2','a3','b1','b2','b3')")
         for p in json.loads((ROOT/'passages.json').read_text(encoding='utf8')):
             c.execute('INSERT INTO passages(id,grp,title,lines,builtin) VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET grp=excluded.grp,title=excluded.title,lines=excluded.lines WHERE passages.builtin=1',(p['id'],p['group'],p['title'],json.dumps(p['lines'],ensure_ascii=False)))
+        c.execute('DELETE FROM live_attempts WHERE started < ?',(time.time()-172800,))
         c.execute('DELETE FROM attempts WHERE started < ? AND outcome IS NULL',(time.time()-86400,))
         c.execute('DELETE FROM attempts WHERE started < ? AND outcome IS NOT NULL',(time.time()-86400*7,))
 
@@ -129,7 +136,33 @@ def snapshot(b,target):
         if len(s)>limit or any(ord(x)<32 for x in s) or (i<len(out)-1 and len(s)!=limit): raise Bad('문장 입력 데이터가 올바르지 않습니다.')
     return out
 
-def timestamp(ts): return datetime.datetime.fromtimestamp(ts,datetime.timezone(datetime.timedelta(hours=9))).strftime('%Y-%m-%d %H:%M:%S')
+def timestamp(ts): return datetime.datetime.fromtimestamp(ts,KST).strftime('%Y-%m-%d %H:%M:%S')
+def live_status(c,grade,room,now):
+    today=datetime.datetime.fromtimestamp(now,KST).replace(hour=0,minute=0,second=0,microsecond=0)
+    roster=c.execute('SELECT num,name FROM roster WHERE grade=? AND room=? ORDER BY num',(grade,room)).fetchall()
+    members={r['num']:r['name'] for r in roster} if roster else {i:None for i in range(1,CLASS_SIZE+1)}
+    attempts=c.execute('SELECT num,name,started,last_seen,status FROM live_attempts WHERE grade=? AND room=? AND started>=? ORDER BY started DESC,id DESC',(grade,room,today.timestamp())).fetchall()
+    grouped={i:[] for i in members}
+    outside=set()
+    for r in attempts:
+        n=r['num']
+        if n not in members or (members[n] is not None and members[n]!=r['name']):
+            outside.add((n,r['name'])); continue
+        grouped[n].append(r)
+    totals={'done':0,'active':0,'retry':0,'waiting':0}
+    students=[]
+    for n,name in members.items():
+        tries=grouped[n]
+        # One status per student. A valid completion stays complete even during a later retry.
+        active=next((r for r in tries if r['status']=='active' and now-r['last_seen']<=LIVE_TIMEOUT and now-r['started']<=DURATION+GRACE),None)
+        done=next((r for r in tries if r['status']=='done'),None)
+        status='done' if done else 'active' if active else 'retry' if tries else 'waiting'
+        totals[status]+=1
+        students.append({'num':n,'name':name or (tries[0]['name'] if tries else ''),'status':status,
+                         'attempts':len(tries),'retrying':bool(done and active)})
+    return {'grade':grade,'room':room,'date':today.strftime('%Y-%m-%d'),'updated':timestamp(now),
+            'total':len(members),'counts':totals,'students':students,'roster_registered':bool(roster),'outside_count':len(outside)}
+
 def mask(s): return s[0]+'*'*(len(s)-1) if len(s)>1 else '*'
 def row_result(r,teacher=False):
     d=dict(r); d['submitted']=timestamp(d['submitted']); d.pop('id',None)
@@ -176,6 +209,8 @@ def route(method,path,q,b,e):
             if not p or p['grp'] not in ('all','34' if grade<=4 else '56'): raise Bad('학년에 맞는 지문을 선택해 주세요.')
             token=secrets.token_urlsafe(24)
             c.execute('INSERT INTO attempts(id,grade,room,num,name,passage,title,lines,started) VALUES(?,?,?,?,?,?,?,?,?)',(token,grade,room,num,name,p['id'],p['title'],p['lines'],now))
+            c.execute('DELETE FROM live_attempts WHERE started < ?',(now-172800,))
+            c.execute("INSERT INTO live_attempts(id,grade,room,num,name,started,last_seen,status) VALUES(?,?,?,?,?,?,?,'active')",(token,grade,room,num,name,now,now))
             return {'id':token,'lines':json.loads(p['lines']),'title':p['title'],'duration':DURATION,'remaining':DURATION}
     if method=='POST' and path in ('/api/progress','/api/finish'):
         with db() as c:
@@ -188,6 +223,7 @@ def route(method,path,q,b,e):
             target=json.loads(r['lines']); lines=snapshot(b,target); good,total=score(lines,target)
             activity=json.loads(r['activity']); fingerprint=hashlib.sha256(json.dumps(lines,ensure_ascii=False).encode()).hexdigest()
             if path=='/api/progress':
+                c.execute("UPDATE live_attempts SET last_seen=? WHERE id=? AND status='active'",(now,r['id']))
                 if elapsed<DURATION and total and fingerprint!=activity.get('last'):
                     slots=activity.get('slots',[]); bucket=min(9,max(0,int(elapsed//30)))
                     if bucket not in slots: slots.append(bucket)
@@ -201,6 +237,7 @@ def route(method,path,q,b,e):
             acc=100*good/total if total else 0; cpm=round(good*60/duration); active=len(activity.get('slots',[]))
             passed=total>0 and good*100>=total*90
             out={'passed':passed,'cpm':cpm,'accuracy':round(acc,2),'correct':good,'total':total,'active':active,'duration':duration,'completion':completion,'name':r['name'],'grade':r['grade'],'room':r['room'],'num':r['num'],'title':r['title'],'submitted':timestamp(now)}
+            c.execute('UPDATE live_attempts SET status=?,last_seen=? WHERE id=?',('done' if passed else 'retry',now,r['id']))
             # The IMMEDIATE transaction makes concurrent finishes compare-and-save atomic.
             out.update(record_status='rejected',saved=False)
             if passed:
@@ -224,6 +261,14 @@ def route(method,path,q,b,e):
                 c.execute('UPDATE attempts SET outcome=? WHERE id=?',(json.dumps(out,ensure_ascii=False),r['id']))
             else: c.execute('DELETE FROM attempts WHERE id=?',(r['id'],))
             return out
+    if method=='POST' and path=='/api/abandon':
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            r=get_attempt(c,b)
+            if not r['outcome']:
+                c.execute("UPDATE live_attempts SET status='retry',last_seen=? WHERE id=? AND status='active'",(now,r['id']))
+                c.execute('DELETE FROM attempts WHERE id=?',(r['id'],))
+            return {'ok':True}
     if method=='POST' and path=='/api/login':
         ip=e.get('REMOTE_ADDR',''); attempts=[t for t in LOGIN.get(ip,[]) if now-t<300]
         if len(attempts)>=8: raise Bad('로그인 시도가 너무 많습니다. 5분 후 다시 시도해 주세요.',429)
@@ -233,6 +278,16 @@ def route(method,path,q,b,e):
     if method=='POST' and path=='/api/logout': return ({'ok':True}, [('Set-Cookie','teacher=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+('; Secure' if SECURE else '') )])
     if method=='GET' and path=='/api/session': return {'teacher':teacher}
     if path.startswith('/api/admin/') and not teacher: raise Bad('교사 로그인이 필요합니다.',403)
+    if method=='GET' and path=='/api/admin/live':
+        grade=number(q.get('grade'),3,6,'학년'); room=number(q.get('room'),1,30,'반')
+        with db() as c:
+            return live_status(c,grade,room,now)
+    if method=='POST' and path=='/api/admin/live-reset':
+        grade=number(b.get('grade'),3,6,'학년'); room=number(b.get('room'),1,30,'반')
+        with db() as c:
+            # Start a fresh attendance view without touching best records or ongoing typing.
+            c.execute('DELETE FROM live_attempts WHERE grade=? AND room=?',(grade,room))
+        return {'ok':True}
     if method=='GET' and path in ('/api/board','/api/admin/export'):
         grade=number(q.get('grade'),3,6,'학년') if q.get('grade') else None; room=number(q.get('room'),1,30,'반') if q.get('room') else None
         if not teacher and (not grade or not room): raise Bad('학년과 반을 선택해 주세요.')
@@ -323,6 +378,7 @@ def route(method,path,q,b,e):
         with db() as c:
             n=c.execute('DELETE FROM results WHERE grade=? AND room=?',(grade,room)).rowcount
             c.execute('DELETE FROM attempts WHERE grade=? AND room=?',(grade,room))
+            c.execute('DELETE FROM live_attempts WHERE grade=? AND room=?',(grade,room))
         return {'ok':True,'count':n}
     raise Bad('요청한 페이지를 찾을 수 없습니다.',404)
 
