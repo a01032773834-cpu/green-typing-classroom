@@ -11,7 +11,7 @@ DATA.mkdir(parents=True,exist_ok=True)
 DB=DATA/'typing.sqlite3'
 DURATION=300
 GRACE=180
-CLASS_SIZE=32
+CLASS_SIZE=33
 LIVE_TIMEOUT=20
 KST=datetime.timezone(datetime.timedelta(hours=9))
 DOUBLE_V={9,10,11,14,15,16,19}
