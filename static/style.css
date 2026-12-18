@@ -232,3 +232,20 @@ body { min-width: 0; min-height: 100vh; }
 .live-note { margin:.55rem 0 0; font-size:max(11px,.72rem); line-height:1.5; }
 @media(max-width:879px) { .live-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
 @media(max-width:480px) { .live-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } .live-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+
+/* Dedicated teacher-management tabs. The class overview never renders the passage editor. */
+.admin-top { justify-content:space-between; align-items:center; gap:.75rem; flex-wrap:wrap; }
+.admin-tabs { display:flex; align-items:center; gap:.35rem; background:#e8f1eb; border:1px solid #d5e6da; border-radius:.8rem; padding:.3rem; }
+.admin-tab { border:1px solid transparent; background:transparent; color:#48685c; font-weight:750; font-size:1rem; border-radius:.55rem; padding:.6rem 1.15rem; white-space:nowrap; }
+.admin-tab:hover { background:#f4f9f5; color:var(--dark); }
+.admin-tab[aria-selected="true"] { background:white; color:var(--green); border-color:#cfe3d5; box-shadow:0 2px 6px #214b3610; }
+.admin-tab:focus-visible { outline:2px solid #59b69c; outline-offset:2px; }
+.admin-passage-split { grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); align-items:start; }
+#admin-passages-pane .actions { justify-content:flex-start; }
+#admin-passages-pane .passage-item { flex-wrap:wrap; }
+#admin-passages-pane .passage-item>div:first-child { min-width:0; flex:1 1 12rem; overflow-wrap:anywhere; }
+#admin-passages-pane .passage-item .actions { flex-wrap:wrap; }
+#admin-class-pane #roster-form { max-width:100%; }
+#admin-class-pane #roster-form .actions { justify-content:flex-start; }
+@media (max-width:879px) { .admin-passage-split { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:480px) { .admin-top { align-items:stretch; } .admin-tabs { flex:1 1 100%; } .admin-tab { flex:1; padding:.55rem .4rem; } }

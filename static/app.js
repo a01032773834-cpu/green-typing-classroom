@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const state={passages:[],run:null,result:null,teacher:false,live:null};
+const state={passages:[],run:null,result:null,teacher:false,live:null,adminTab:"class",adminRequest:0,adminLoadedClass:null};
 const chars=s=>Array.from(s.normalize('NFC'));
 const doubleV=new Set([9,10,11,14,15,16,19]),doubleT=new Set([3,5,6,9,10,11,12,13,14,15,18]);
 function weight(ch){const n=ch.codePointAt(0)-0xac00;if(n<0||n>=11172)return 1;const v=Math.floor(n/28)%21,t=n%28;return 2+Number(doubleV.has(v))+Number(t!==0)+Number(doubleT.has(t));}
@@ -110,7 +110,36 @@ async function loadBoard(){try{
 }catch(err){notice(err.message);}}
 $('board-load').addEventListener('click',loadBoard);
 async function adminPage(){page('admin');try{state.teacher=(await api('/api/session')).teacher;await showAdmin();}catch(err){notice(err.message);}}
-async function showAdmin(){$('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;if(state.teacher){await Promise.all([loadAdmin(),adminPassages()]);}else{stopLive();$('live-students').replaceChildren();}}
+const adminTabs=['class','passages'];
+async function selectAdminTab(tab,preserveRoster=false){
+  if(!state.teacher||$('admin').hidden||!adminTabs.includes(tab))return;
+  state.adminTab=tab;
+  for(const key of adminTabs){
+    const selected=key===tab,button=$('admin-tab-'+key);
+    button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;
+    $('admin-'+key+'-pane').hidden=!selected;
+  }
+  notice('');
+  if(tab==='class')await loadAdmin(preserveRoster);
+  else{state.adminRequest++;stopLive();await adminPassages();}
+}
+for(const [index,key] of adminTabs.entries()){
+  const button=$('admin-tab-'+key);
+  button.addEventListener('click',()=>{if(state.adminTab!==key)selectAdminTab(key,true);});
+  button.addEventListener('keydown',e=>{
+    let next;
+    if(e.key==='ArrowRight')next=(index+1)%adminTabs.length;
+    else if(e.key==='ArrowLeft')next=(index+adminTabs.length-1)%adminTabs.length;
+    else if(e.key==='Home')next=0;else if(e.key==='End')next=adminTabs.length-1;else return;
+    e.preventDefault();$('admin-tab-'+adminTabs[next]).focus();
+    if(state.adminTab!==adminTabs[next])selectAdminTab(adminTabs[next],true);
+  });
+}
+async function showAdmin(){
+  $('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;
+  if(state.teacher){await selectAdminTab('class');}
+  else{stopLive();state.adminRequest++;state.adminLoadedClass=null;$('live-students').replaceChildren();}
+}
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login',{password:$('password').value});$('password').value='';state.teacher=true;await showAdmin();notice('교사 모드에 로그인했습니다.',true);}catch(err){notice(err.message);}});
 $('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
 const liveLabels={done:'완료',active:'연습 중',retry:'미완료',waiting:'미참여'};
@@ -145,7 +174,7 @@ function renderLive(d){
   $('live-refresh').disabled=false;$('live-reset').disabled=false;
 }
 async function refreshLive(session=state.live){
-  if(!session||session!==state.live||session.busy||!state.teacher||$('admin').hidden||document.hidden)return;
+  if(!session||session!==state.live||session.busy||!state.teacher||state.adminTab!=='class'||$('admin').hidden||document.hidden)return;
   session.busy=true;
   try{
     const d=await api('/api/admin/live?'+query(session.selection));
@@ -175,14 +204,20 @@ for(const id of ['admin-grade','admin-room'])$(id).addEventListener('input',()=>
   if(state.live){stopLive();clearLiveDisplay('학급 선택이 변경되었습니다.');}
 });
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshLive();});
-async function loadAdmin(){try{
-  const s=selection('admin');startLive(s);const d=await api('/api/board?'+query(s)),best=bestClassRecords(d.results);
+async function loadAdmin(preserveRoster=false){
+  if(!state.teacher||state.adminTab!=='class'||$('admin').hidden)return;
+  const request=++state.adminRequest;
+  try{
+  const s=selection('admin'),classKey=query(s);startLive(s);
+  const d=await api('/api/board?'+classKey),best=bestClassRecords(d.results);
+  if(request!==state.adminRequest||!state.teacher)return;
   $('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 최고 기록 ${best.length}명 · 기록 경신 ${best.filter(hasImproved).length}명`+(d.roster_count?` · 명단 제출 ${d.submitted_count}/${d.roster_count}명`:'');
   rows('roster-body',d.roster.map(r=>resultRow(r,[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},speedCell(r)])),4);
-  rows('admin-body',[...best].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>resultRow(r,[r.num,r.name,r.title,speedCell(r),`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted])),9);
-  $('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');
-}catch(err){notice(err.message);}}
-$('admin-load').addEventListener('click',loadAdmin);$('export-class').addEventListener('click',()=>{try{location.href='/api/admin/export?'+query(selection('admin'));}catch(e){notice(e.message);}});$('export-all').addEventListener('click',()=>location.href='/api/admin/export');
+  rows('admin-body',[...best].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>resultRow(r,[r.num,r.name,speedCell(r),`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted])),8);
+  if(!(preserveRoster===true&&state.adminLoadedClass===classKey))$('roster-text').value=d.roster.map(r=>`${r.num}, ${r.name}`).join('\n');
+  state.adminLoadedClass=classKey;
+}catch(err){if(request===state.adminRequest&&state.adminTab==='class')notice(err.message);}}
+$('admin-load').addEventListener('click',()=>loadAdmin());$('export-class').addEventListener('click',()=>{try{location.href='/api/admin/export?'+query(selection('admin'));}catch(e){notice(e.message);}});$('export-all').addEventListener('click',()=>location.href='/api/admin/export');
 $('roster-form').addEventListener('submit',async e=>{e.preventDefault();try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 기존 명단을 교체할까요?`))return;const d=await api('/api/admin/roster',{...s,text:$('roster-text').value});await loadAdmin();notice(`${d.count}명의 명단을 저장했습니다.`,true);}catch(err){notice(err.message);}});
 $('clear-roster').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 명단을 삭제할까요? 제출 기록은 유지됩니다.`))return;await api('/api/admin/roster',{...s,text:'',clear:true});await loadAdmin();notice('명단을 비웠습니다.',true);}catch(err){notice(err.message);}});
 $('clear-results').addEventListener('click',async()=>{try{const s=selection('admin');if(!confirm(`${s.grade}학년 ${s.room}반의 모든 제출 기록과 진행 중 연습이 삭제됩니다. CSV로 먼저 저장했나요?`))return;const d=await api('/api/admin/clear-results',s);await loadAdmin();notice(`${d.count}건의 기록을 삭제했습니다.`,true);}catch(err){notice(err.message);}});
