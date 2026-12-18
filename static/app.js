@@ -1,13 +1,13 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const state={passages:[],run:null,result:null,teacher:false};
+const state={passages:[],run:null,result:null,teacher:false,live:null};
 const chars=s=>Array.from(s.normalize('NFC'));
 const doubleV=new Set([9,10,11,14,15,16,19]),doubleT=new Set([3,5,6,9,10,11,12,13,14,15,18]);
 function weight(ch){const n=ch.codePointAt(0)-0xac00;if(n<0||n>=11172)return 1;const v=Math.floor(n/28)%21,t=n%28;return 2+Number(doubleV.has(v))+Number(t!==0)+Number(doubleT.has(t));}
 function score(lines,targets){let good=0,total=0;lines.forEach((line,i)=>{const ref=chars(targets[i]);chars(line).forEach((ch,j)=>{const w=weight(ch);total+=w;if(ch===ref[j])good+=w;});});return {good,total};}
 async function api(path,body){const res=await fetch(path,{method:body===undefined?'GET':'POST',headers:body===undefined?{}:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),cache:'no-store'});let data;try{data=await res.json();}catch{throw Error('서버 응답을 읽지 못했습니다.');}if(!res.ok){const err=Error(data.error||'요청에 실패했습니다.');err.status=res.status;throw err;}return data;}
 function notice(msg,ok=false){const el=$('notice');el.textContent=msg;el.hidden=!msg;el.classList.toggle('ok',ok);if(msg)el.scrollIntoView({block:'nearest'});}
-function page(id){document.querySelectorAll('.page').forEach(el=>el.hidden=el.id!==id);document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('active',el.dataset.tab===id||(el.dataset.tab==='home'&&['practice','result'].includes(id))));notice('');window.scrollTo(0,0);}
+function page(id){if(id!=='admin')stopLive();document.querySelectorAll('.page').forEach(el=>el.hidden=el.id!==id);document.querySelectorAll('.nav').forEach(el=>el.classList.toggle('active',el.dataset.tab===id||(el.dataset.tab==='home'&&['practice','result'].includes(id))));notice('');window.scrollTo(0,0);}
 function busy(el,on){el.disabled=on;}
 async function loadPassages(){state.passages=(await api('/api/passages')).passages;fillPassages();}
 function selectedPassage(){return $('student-passages').querySelector('input[name=passage]:checked')?.value||'';}
@@ -30,6 +30,7 @@ function fillPassages(){
 }
 $('grade').addEventListener('change',fillPassages);
 function cancelRun(){const r=state.run;if(r){clearInterval(r.tick);clearInterval(r.heartbeat);r.cancelled=true;}state.run=null;}
+function abandonRun(){const r=state.run;if(r){cancelRun();api('/api/abandon',{id:r.id}).catch(()=>{});}}
 function targetFor(r,i=r.index){return r.targets[i];}
 function getCurrent(r){return chars($('typing-input').value).slice(0,chars(targetFor(r)).length).join('');}
 function linesNow(r){return r.index>=r.targets.length?[...r.done]:[...r.done,getCurrent(r)];}
@@ -69,7 +70,7 @@ function showResult(d){
   $('r-accuracy').textContent=`${d.accuracy.toFixed(2)}%`;
   $('r-person').textContent=`${d.grade}학년 ${d.room}반 ${d.num}번 ${d.name} · ${d.title}`;$('save-card').hidden=!d.passed;
 }
-$('quit').addEventListener('click',()=>{if(confirm('연습을 그만두면 이번 결과는 저장되지 않아요. 그만둘까요?')){cancelRun();page('home');}});
+$('quit').addEventListener('click',()=>{if(confirm('연습을 그만두면 이번 결과는 저장되지 않아요. 그만둘까요?')){abandonRun();page('home');}});
 window.addEventListener('beforeunload',e=>{if(state.run){e.preventDefault();e.returnValue='';}});
 function goBoard(){const d=state.result;if(d){$('board-grade').value=d.grade;$('board-room').value=d.room;}page('board');loadBoard();}
 $('result-board').addEventListener('click',goBoard);$('retry').addEventListener('click',()=>page('home'));
@@ -109,11 +110,73 @@ async function loadBoard(){try{
 }catch(err){notice(err.message);}}
 $('board-load').addEventListener('click',loadBoard);
 async function adminPage(){page('admin');try{state.teacher=(await api('/api/session')).teacher;await showAdmin();}catch(err){notice(err.message);}}
-async function showAdmin(){$('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;if(state.teacher){await Promise.all([loadAdmin(),adminPassages()]);}}
+async function showAdmin(){$('login-form').hidden=state.teacher;$('admin-content').hidden=!state.teacher;if(state.teacher){await Promise.all([loadAdmin(),adminPassages()]);}else{stopLive();$('live-students').replaceChildren();}}
 $('login-form').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login',{password:$('password').value});$('password').value='';state.teacher=true;await showAdmin();notice('교사 모드에 로그인했습니다.',true);}catch(err){notice(err.message);}});
 $('logout').addEventListener('click',async()=>{try{await api('/api/logout',{});state.teacher=false;resetPassageForm();await showAdmin();$('roster-text').value='';['roster-body','admin-body','passage-list'].forEach(id=>$(id).replaceChildren());notice('로그아웃했습니다.',true);}catch(err){notice(err.message);}});
+const liveLabels={done:'완료',active:'연습 중',retry:'미완료',waiting:'미참여'};
+function clearLiveDisplay(message){
+  $('live-class').textContent=message;
+  $('live-students').replaceChildren();
+  $('live-rate').textContent='–';$('live-progress').value=0;
+  $('live-total').textContent='–';
+  for(const key of Object.keys(liveLabels))$('live-'+key).textContent='–';
+  $('live-note').textContent='반별 조회를 눌러 현황을 확인하세요.';
+  $('live-refresh').disabled=true;$('live-reset').disabled=true;
+}
+function stopLive(){if(state.live){clearInterval(state.live.timer);state.live=null;}}
+function renderLive(d){
+  $('live-class').textContent=`${d.grade}학년 ${d.room}반 · ${d.date} · ${d.roster_registered?'등록 명단 기준':'기본 1~32번 기준'}`;
+  $('live-total').textContent=d.total;
+  for(const key of Object.keys(liveLabels))$('live-'+key).textContent=d.counts[key];
+  $('live-rate').textContent=`${Math.round(100*d.counts.done/Math.max(1,d.total))}%`;
+  $('live-progress').max=Math.max(1,d.total);$('live-progress').value=d.counts.done;
+  const grid=$('live-students'),frag=document.createDocumentFragment();
+  for(const student of d.students){
+    const card=document.createElement('div');card.className='live-student live-'+student.status;
+    const number=document.createElement('strong');number.className='live-num';number.textContent=`${student.num}번`;
+    const name=document.createElement('span');name.className='live-name';name.textContent=student.name||'—';
+    const label=document.createElement('span');label.className='live-state';label.textContent=liveLabels[student.status];
+    card.append(number,name,label);
+    if(student.retrying){const retry=document.createElement('small');retry.className='live-retrying';retry.textContent='재연습 중';card.append(retry);}
+    frag.append(card);
+  }
+  grid.replaceChildren(frag);
+  $('live-note').textContent=`최근 업데이트 ${d.updated.slice(11)} · 5초마다 자동 조회`+(d.outside_count?` · 명단 범위 밖 ${d.outside_count}건 제외 (명단 확인 필요)`:'');
+  $('live-refresh').disabled=false;$('live-reset').disabled=false;
+}
+async function refreshLive(session=state.live){
+  if(!session||session!==state.live||session.busy||!state.teacher||$('admin').hidden||document.hidden)return;
+  session.busy=true;
+  try{
+    const d=await api('/api/admin/live?'+query(session.selection));
+    if(session===state.live&&state.teacher&&!$('admin').hidden)renderLive(d);
+  }catch(err){
+    if(session===state.live){
+      $('live-note').textContent='현황 조회 실패 · '+err.message+' (이전 표시가 남아 있을 수 있어요.)';
+      if(err.status===403){stopLive();clearLiveDisplay('교사 로그인이 만료되었습니다.');}
+    }
+  }finally{session.busy=false;}
+}
+function startLive(s){
+  stopLive();clearLiveDisplay(`${s.grade}학년 ${s.room}반 현황을 불러오는 중…`);
+  const session={selection:{...s},busy:false,timer:null};state.live=session;
+  refreshLive(session);session.timer=setInterval(()=>refreshLive(session),5000);
+}
+$('live-refresh').addEventListener('click',()=>refreshLive());
+$('live-reset').addEventListener('click',async()=>{
+  const session=state.live;if(!session)return;
+  const s=session.selection;
+  if(!confirm(`${s.grade}학년 ${s.room}반의 실시간 현황만 초기화할까요? 기존 최고 기록과 CSV 데이터는 유지됩니다. 학생들이 연습을 시작하기 전에 사용하세요.`))return;
+  $('live-reset').disabled=true;
+  try{await api('/api/admin/live-reset',s);if(state.live===session){startLive(s);notice('실시간 현황을 초기화했습니다. 기존 최고 기록은 유지됩니다.',true);}}
+  catch(err){if(state.live===session){$('live-reset').disabled=false;notice(err.message);}}
+});
+for(const id of ['admin-grade','admin-room'])$(id).addEventListener('input',()=>{
+  if(state.live){stopLive();clearLiveDisplay('학급 선택이 변경되었습니다.');}
+});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshLive();});
 async function loadAdmin(){try{
-  const s=selection('admin'),d=await api('/api/board?'+query(s)),best=bestClassRecords(d.results);
+  const s=selection('admin');startLive(s);const d=await api('/api/board?'+query(s)),best=bestClassRecords(d.results);
   $('admin-count').textContent=`${s.grade}학년 ${s.room}반 · 최고 기록 ${best.length}명 · 기록 경신 ${best.filter(hasImproved).length}명`+(d.roster_count?` · 명단 제출 ${d.submitted_count}/${d.roster_count}명`:'');
   rows('roster-body',d.roster.map(r=>resultRow(r,[r.num,r.name,{text:r.submitted?'제출 완료':'미제출',className:r.submitted?'status-ok':'status-no'},speedCell(r)])),4);
   rows('admin-body',[...best].sort((a,b)=>Number(a.num)-Number(b.num)).map(r=>resultRow(r,[r.num,r.name,r.title,speedCell(r),`${r.accuracy.toFixed(2)}%`,`${r.active}/${Math.ceil(r.duration/30)}`,timeLabel(r.duration),r.completion==='text'?'연습글 완료':'5분 종료',r.submitted])),9);
@@ -154,5 +217,5 @@ $('passage-form').addEventListener('submit',async e=>{e.preventDefault();const i
 $('passage-backup').addEventListener('click',()=>{window.location.href='/api/admin/passage-backup';});
 $('passage-restore').addEventListener('click',()=>$('passage-backup-file').click());
 $('passage-backup-file').addEventListener('change',async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{if(f.size>250000)throw Error('250KB 이하 백업 파일을 선택해 주세요.');const data=JSON.parse(await f.text());if(!confirm('백업에서 등록 연습글을 복원할까요? 기존 글은 그대로 유지됩니다.'))return;const r=await api('/api/admin/passage-restore',data);await refreshPassages();notice(`${r.added}편을 복원했습니다. 기존 글 ${r.skipped}편은 유지했습니다.`,true);}catch(err){notice(err.message);}});
-document.querySelectorAll('.nav').forEach(btn=>btn.addEventListener('click',()=>{if(state.run){if(!confirm('연습 중 화면을 이동하면 이번 결과는 저장되지 않아요. 이동할까요?'))return;cancelRun();}const t=btn.dataset.tab;if(t==='board')goBoard();else if(t==='admin')adminPage();else{page('home');loadPassages().catch(e=>notice(e.message));}}));
+document.querySelectorAll('.nav').forEach(btn=>btn.addEventListener('click',()=>{if(state.run){if(!confirm('연습 중 화면을 이동하면 이번 결과는 저장되지 않아요. 이동할까요?'))return;abandonRun();}const t=btn.dataset.tab;if(t==='board')goBoard();else if(t==='admin')adminPage();else{page('home');loadPassages().catch(e=>notice(e.message));}}));
 loadPassages().catch(e=>notice(e.message));
