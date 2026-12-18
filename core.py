@@ -50,10 +50,29 @@ CREATE TABLE IF NOT EXISTS roster(grade INTEGER,room INTEGER,num INTEGER,name TE
 CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,passage TEXT,title TEXT,lines TEXT,started REAL, activity TEXT DEFAULT '{}', outcome TEXT);
 CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY,grade INTEGER,room INTEGER,num INTEGER,name TEXT,title TEXT,cpm INTEGER,accuracy REAL,correct INTEGER,total INTEGER,active INTEGER,submitted REAL);
 CREATE INDEX IF NOT EXISTS result_class ON results(grade,room,num,submitted);
-CREATE TABLE IF NOT EXISTS live_attempts(id TEXT PRIMARY KEY,grade INTEGER NOT NULL,room INTEGER NOT NULL,num INTEGER NOT NULL,name TEXT NOT NULL,started REAL NOT NULL,last_seen REAL NOT NULL,status TEXT NOT NULL DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS live_attempts(id TEXT PRIMARY KEY,grade INTEGER NOT NULL,room INTEGER NOT NULL,num INTEGER NOT NULL,name TEXT NOT NULL,started REAL NOT NULL,last_seen REAL NOT NULL,status TEXT NOT NULL DEFAULT 'active',cpm INTEGER,accuracy REAL,improved_by INTEGER);
 CREATE INDEX IF NOT EXISTS live_class ON live_attempts(grade,room,started);
 CREATE INDEX IF NOT EXISTS live_age ON live_attempts(started);''')
         c.execute('BEGIN IMMEDIATE')
+        # Add compact progress metrics without changing the result or roster tables.
+        live_columns={r['name'] for r in c.execute('PRAGMA table_info(live_attempts)')}
+        if 'cpm' not in live_columns: c.execute('ALTER TABLE live_attempts ADD COLUMN cpm INTEGER')
+        if 'accuracy' not in live_columns: c.execute('ALTER TABLE live_attempts ADD COLUMN accuracy REAL')
+        # Restore metrics for completed attempts recorded before this upgrade when
+        # their accepted outcome still exists. Never invent historical live metrics.
+        if not {'cpm','accuracy'}<=live_columns:
+            old_live=c.execute('''SELECT l.id,a.outcome,r.cpm,r.accuracy FROM live_attempts l
+                LEFT JOIN attempts a ON a.id=l.id LEFT JOIN results r ON r.id=l.id
+                WHERE l.status='done' AND (l.cpm IS NULL OR l.accuracy IS NULL)''').fetchall()
+            for r in old_live:
+                cpm,acc=r['cpm'],r['accuracy']
+                if r['outcome']:
+                    try:
+                        o=json.loads(r['outcome'])
+                        if o.get('passed'): cpm,acc=o.get('cpm'),o.get('accuracy')
+                    except (ValueError,TypeError,AttributeError): pass
+                if isinstance(cpm,(int,float)) and isinstance(acc,(int,float)):
+                    c.execute('UPDATE live_attempts SET cpm=?,accuracy=? WHERE id=?',(cpm,acc,r['id']))
         # Preserve v1.3 records: all previous valid results required 300 seconds.
         columns={r['name'] for r in c.execute('PRAGMA table_info(results)')}
         if 'duration' not in columns: c.execute('ALTER TABLE results ADD COLUMN duration INTEGER NOT NULL DEFAULT 300')
@@ -74,6 +93,22 @@ CREATE INDEX IF NOT EXISTS live_age ON live_attempts(started);''')
                     c.execute('UPDATE results SET previous_cpm=? WHERE id=?',(previous,winner['id']))
                 c.execute('DELETE FROM results WHERE grade=? AND room=? AND num=? AND id<>?',(*key,winner['id']))
             c.execute('CREATE UNIQUE INDEX result_student_best ON results(grade,room,num)')
+        # Track the actual gain from each successful personal-best improvement.
+        # Migrate existing live attempts without changing historical best records.
+        if 'improved_by' not in live_columns:
+            c.execute('ALTER TABLE live_attempts ADD COLUMN improved_by INTEGER')
+            for r in c.execute('''SELECT l.id,a.outcome,r.cpm,r.previous_cpm FROM live_attempts l
+                LEFT JOIN attempts a ON a.id=l.id LEFT JOIN results r ON r.id=l.id
+                WHERE l.status='done' ''').fetchall():
+                speed,prev=r['cpm'],r['previous_cpm']
+                if r['outcome']:
+                    try:
+                        o=json.loads(r['outcome'])
+                        if o.get('passed') and o.get('record_status')=='improved':
+                            speed,prev=o.get('cpm'),o.get('previous_cpm')
+                    except (ValueError,TypeError,AttributeError): pass
+                if isinstance(speed,int) and isinstance(prev,int) and speed>prev:
+                    c.execute('UPDATE live_attempts SET improved_by=? WHERE id=?',(speed-prev,r['id']))
         # Retire the six v1.0/v1.1 built-in passages; results and custom passages are untouched.
         c.execute("DELETE FROM passages WHERE builtin=1 AND id IN ('a1','a2','a3','b1','b2','b3')")
         for p in json.loads((ROOT/'passages.json').read_text(encoding='utf8')):
@@ -141,7 +176,7 @@ def live_status(c,grade,room,now):
     today=datetime.datetime.fromtimestamp(now,KST).replace(hour=0,minute=0,second=0,microsecond=0)
     roster=c.execute('SELECT num,name FROM roster WHERE grade=? AND room=? ORDER BY num',(grade,room)).fetchall()
     members={r['num']:r['name'] for r in roster} if roster else {i:None for i in range(1,CLASS_SIZE+1)}
-    attempts=c.execute('SELECT num,name,started,last_seen,status FROM live_attempts WHERE grade=? AND room=? AND started>=? ORDER BY started DESC,id DESC',(grade,room,today.timestamp())).fetchall()
+    attempts=c.execute('SELECT num,name,started,last_seen,status,cpm,accuracy,improved_by FROM live_attempts WHERE grade=? AND room=? AND started>=? ORDER BY started DESC,id DESC',(grade,room,today.timestamp())).fetchall()
     grouped={i:[] for i in members}
     outside=set()
     for r in attempts:
@@ -155,11 +190,15 @@ def live_status(c,grade,room,now):
         tries=grouped[n]
         # One status per student. A valid completion stays complete even during a later retry.
         active=next((r for r in tries if r['status']=='active' and now-r['last_seen']<=LIVE_TIMEOUT and now-r['started']<=DURATION+GRACE),None)
-        done=next((r for r in tries if r['status']=='done'),None)
+        done=max((r for r in tries if r['status']=='done'),
+                 key=lambda r:(r['cpm'] if r['cpm'] is not None else -1,bool(r['improved_by']),-r['last_seen']),default=None)
         status='done' if done else 'active' if active else 'retry' if tries else 'waiting'
+        metric=done or active or (tries[0] if tries else None)
         totals[status]+=1
-        students.append({'num':n,'name':name or (tries[0]['name'] if tries else ''),'status':status,
-                         'attempts':len(tries),'retrying':bool(done and active)})
+        students.append({'num':n,'name':name or (metric['name'] if metric else ''),'status':status,
+                         'attempts':len(tries),'retrying':bool(done and active),
+                         'cpm':metric['cpm'] if metric else None,'accuracy':metric['accuracy'] if metric else None,
+                         'improved_by':done['improved_by'] if done else None})
     return {'grade':grade,'room':room,'date':today.strftime('%Y-%m-%d'),'updated':timestamp(now),
             'total':len(members),'counts':totals,'students':students,'roster_registered':bool(roster),'outside_count':len(outside)}
 
@@ -223,7 +262,10 @@ def route(method,path,q,b,e):
             target=json.loads(r['lines']); lines=snapshot(b,target); good,total=score(lines,target)
             activity=json.loads(r['activity']); fingerprint=hashlib.sha256(json.dumps(lines,ensure_ascii=False).encode()).hexdigest()
             if path=='/api/progress':
-                c.execute("UPDATE live_attempts SET last_seen=? WHERE id=? AND status='active'",(now,r['id']))
+                preview_duration=max(1,min(DURATION,elapsed))
+                preview_cpm=round(good*60/preview_duration)
+                preview_acc=round(100*good/total,2) if total else None
+                c.execute("UPDATE live_attempts SET last_seen=?,cpm=?,accuracy=? WHERE id=? AND status='active'",(now,preview_cpm,preview_acc,r['id']))
                 if elapsed<DURATION and total and fingerprint!=activity.get('last'):
                     slots=activity.get('slots',[]); bucket=min(9,max(0,int(elapsed//30)))
                     if bucket not in slots: slots.append(bucket)
@@ -237,7 +279,7 @@ def route(method,path,q,b,e):
             acc=100*good/total if total else 0; cpm=round(good*60/duration); active=len(activity.get('slots',[]))
             passed=total>0 and good*100>=total*90
             out={'passed':passed,'cpm':cpm,'accuracy':round(acc,2),'correct':good,'total':total,'active':active,'duration':duration,'completion':completion,'name':r['name'],'grade':r['grade'],'room':r['room'],'num':r['num'],'title':r['title'],'submitted':timestamp(now)}
-            c.execute('UPDATE live_attempts SET status=?,last_seen=? WHERE id=?',('done' if passed else 'retry',now,r['id']))
+            c.execute('UPDATE live_attempts SET status=?,last_seen=?,cpm=?,accuracy=? WHERE id=?',('done' if passed else 'retry',now,cpm,round(acc,2),r['id']))
             # The IMMEDIATE transaction makes concurrent finishes compare-and-save atomic.
             out.update(record_status='rejected',saved=False)
             if passed:
@@ -248,6 +290,8 @@ def route(method,path,q,b,e):
                 out.update(record_status=('new' if prev is None else 'improved' if save else 'kept'),
                            saved=save,best_cpm=cpm if save else prev,previous_cpm=prev)
                 if save:
+                    if prev is not None:
+                        c.execute('UPDATE live_attempts SET improved_by=? WHERE id=?',(cpm-prev,r['id']))
                     # A new personal best replaces the row rather than creating another one.
                     c.execute('''INSERT INTO results(id,grade,room,num,name,title,cpm,accuracy,correct,total,active,submitted,duration,completion,previous_cpm)
                                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
